@@ -1294,7 +1294,7 @@ namespace ConHIS_Service_XPHL7.Services
                     //                    var instructiondescText = instructiondesc.Any() ? string.Join(" ", instructiondesc) : null;
                     //                    var dosageValue = ExtractDosage(instructiondescText);
                     var instructiondescText = !string.IsNullOrWhiteSpace(d?.RXD33) ? d.RXD33.Trim() : null as string;
-                    var dosageValue = ExtractDosage(instructiondescText);
+                    var dosageValue = ExtractDosageCombined(instructiondescText);
                     var poc = result?.PatientVisit?.AssignedPatientLocation?.PointOfCare?.Trim();
                     var warddesc = result?.PatientVisit?.AssignedPatientLocation?.Room?.Trim();
                     return new
@@ -1410,6 +1410,20 @@ namespace ConHIS_Service_XPHL7.Services
         }
 
         #endregion
+
+        // ===================== ส่วนกลาง: อาเรย์ pattern ของ "จำนวนยา" =====================
+        // เรียงจากเฉพาะเจาะจงมาก -> น้อย (สำคัญมาก ห้ามสลับลำดับ)
+        private static readonly (string Pattern, Func<Match, double> GetValue)[] DosagePatterns = new (string, Func<Match, double>)[]
+        {
+    (@"ครึ่ง-1\s*เม็ด", m => 0.5),
+    (@"(\d+)\s*เม็ด\s*ครึ่ง", m => double.Parse(m.Groups[1].Value) + 0.5),
+    (@"ครึ่ง\s*เม็ด", m => 0.5),
+    (@"1/8\s*เม็ด", m => 0.125),
+    (@"(\d+)/(\d+)\s*เม็ด", m => Math.Round(double.Parse(m.Groups[1].Value) / double.Parse(m.Groups[2].Value), 4)),
+    (@"(\d+)-(\d+)\s*เม็ด", m => double.Parse(m.Groups[1].Value)),
+    (@"(\d+(?:\.\d+)?)\s*เม็ด", m => double.Parse(m.Groups[1].Value)),
+        };
+
         private static double? ExtractDosage(string text)
         {
             if (string.IsNullOrWhiteSpace(text))
@@ -1434,7 +1448,6 @@ namespace ConHIS_Service_XPHL7.Services
             if (Regex.IsMatch(after, @"^ครึ่ง\s*เม็ด")) return 0.5;
             if (Regex.IsMatch(after, @"^ครึ่ง\s+")) return 0.5;
 
-            // ⭐ แก้: รองรับเว้นวรรคระหว่าง "เม็ด" กับ "ครึ่ง" เช่น "1 เม็ด ครึ่ง"
             var mHalf = Regex.Match(after, @"^(\d+)\s*เม็ด\s*ครึ่ง");
             if (mHalf.Success)
                 return double.Parse(mHalf.Groups[1].Value) + 0.5;
@@ -1450,18 +1463,116 @@ namespace ConHIS_Service_XPHL7.Services
             if (mRange.Success)
                 return double.Parse(mRange.Groups[1].Value);
 
-            var mNum = Regex.Match(after, @"^(\d+(?:\.\d+)?)\s*เม็ด");
-            if (mNum.Success)
-                return double.Parse(mNum.Groups[1].Value);
-
+            // ⭐ แก้: ต้องเช็ค "เม็ดวันละ" ก่อน "เม็ด" เฉยๆ (เดิมสลับลำดับทำให้ตายเปล่า)
             var mNumDay = Regex.Match(after, @"^(\d+(?:\.\d+)?)\s*เม็ดวันละ");
             if (mNumDay.Success)
                 return double.Parse(mNumDay.Groups[1].Value);
 
+            var mNum = Regex.Match(after, @"^(\d+(?:\.\d+)?)\s*เม็ด");
+            if (mNum.Success)
+                return double.Parse(mNum.Groups[1].Value);
+
             if (Regex.IsMatch(after, @"^\s*เม็ด"))
                 return 1.0;
 
-            return 0.0;
+            // ⭐ แก้: เจอ "ครั้งละ" แต่ parse ไม่ได้ -> null แทน 0.0
+            return null;
         }
+
+        // ===================== fallback: หาตัวเลข+เม็ด "ตัวแรกสุด" ที่ปรากฏในข้อความ =====================
+        private static double? ExtractDosageFallbackFront(string text)
+        {
+            (int Start, int Priority, double Value)? best = null;
+
+            for (int priority = 0; priority < DosagePatterns.Length; priority++)
+            {
+                var (pattern, getValue) = DosagePatterns[priority];
+                foreach (Match m in Regex.Matches(text, pattern))
+                {
+                    var candidate = (Start: m.Index, Priority: priority, Value: getValue(m));
+
+                    if (best == null
+                        || candidate.Start < best.Value.Start
+                        || (candidate.Start == best.Value.Start && candidate.Priority < best.Value.Priority))
+                    {
+                        best = candidate;
+                    }
+                }
+            }
+
+            return best?.Value;
+        }
+
+        // ===================== ฟังก์ชันรวม: ใช้จริงในการคำนวณ dosage (เอาแค่ค่าตัวเลข ไม่ใช้ Note) =====================
+        private static double? ExtractDosageCombined(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return null;
+
+            if (text.Contains("จากนั้น"))
+                return null;
+
+            // ขั้นที่ 1: ลอง ExtractDosage หลักก่อน (แบบ "ครั้งละ")
+            var mainResult = ExtractDosage(text);
+            if (mainResult.HasValue)
+                return mainResult;
+
+            // ขั้นที่ 2: fallback หาตัวเลขแรกสุดในประโยค
+            return ExtractDosageFallbackFront(text);
+        }
+
+        //private static double? ExtractDosage(string text)
+        //{
+        //    if (string.IsNullOrWhiteSpace(text))
+        //        return null;
+
+        //    if (text.Contains("จากนั้น"))
+        //        return null;
+
+        //    var matchPos = Regex.Match(text, @"ครั้งละ\s*");
+
+        //    if (!matchPos.Success)
+        //    {
+        //        var mDirect = Regex.Match(text.Trim(), @"^รับประทานละ\s*(\d+)\s*เม็ด");
+        //        if (mDirect.Success)
+        //            return double.Parse(mDirect.Groups[1].Value);
+        //        return null;
+        //    }
+
+        //    string after = text.Substring(matchPos.Index + matchPos.Length);
+
+        //    if (Regex.IsMatch(after, @"^ครึ่ง-1\s*เม็ด")) return 0.5;
+        //    if (Regex.IsMatch(after, @"^ครึ่ง\s*เม็ด")) return 0.5;
+        //    if (Regex.IsMatch(after, @"^ครึ่ง\s+")) return 0.5;
+
+        //    // ⭐ แก้: รองรับเว้นวรรคระหว่าง "เม็ด" กับ "ครึ่ง" เช่น "1 เม็ด ครึ่ง"
+        //    var mHalf = Regex.Match(after, @"^(\d+)\s*เม็ด\s*ครึ่ง");
+        //    if (mHalf.Success)
+        //        return double.Parse(mHalf.Groups[1].Value) + 0.5;
+
+        //    if (Regex.IsMatch(after, @"^1/8"))
+        //        return 0.125;
+
+        //    var mFrac = Regex.Match(after, @"^(\d+)/(\d+)");
+        //    if (mFrac.Success)
+        //        return Math.Round(double.Parse(mFrac.Groups[1].Value) / double.Parse(mFrac.Groups[2].Value), 4);
+
+        //    var mRange = Regex.Match(after, @"^(\d+)-(\d+)\s*เม็ด");
+        //    if (mRange.Success)
+        //        return double.Parse(mRange.Groups[1].Value);
+
+        //    var mNum = Regex.Match(after, @"^(\d+(?:\.\d+)?)\s*เม็ด");
+        //    if (mNum.Success)
+        //        return double.Parse(mNum.Groups[1].Value);
+
+        //    var mNumDay = Regex.Match(after, @"^(\d+(?:\.\d+)?)\s*เม็ดวันละ");
+        //    if (mNumDay.Success)
+        //        return double.Parse(mNumDay.Groups[1].Value);
+
+        //    if (Regex.IsMatch(after, @"^\s*เม็ด"))
+        //        return 1.0;
+
+        //    return 0.0;
+        //}
     }
 }
