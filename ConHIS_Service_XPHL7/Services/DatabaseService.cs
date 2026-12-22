@@ -275,35 +275,6 @@ namespace ConHIS_Service_XPHL7.Services
             }
         }
 
-        public void UpdateReceiveIPDStatusToPreview(int drugDispenseipdId)
-        {
-            _logger.LogInfo($"UpdateReceiveIPDStatusToPreview: ID={drugDispenseipdId} -> 'P'");
-
-            try
-            {
-                using (var conn = new MySqlConnection(_ipdConnectionString))
-                {
-                    conn.Open();
-
-                    var sql = @"UPDATE drug_dispense_ipd 
-                               SET recieve_status = 'P', recieve_status_datetime = @datetime
-                               WHERE drug_dispense_ipd_id = @id";
-
-                    using (var cmd = new MySqlCommand(sql, conn))
-                    {
-                        cmd.Parameters.AddWithValue("@datetime", DateTime.Now);
-                        cmd.Parameters.AddWithValue("@id", drugDispenseipdId);
-                        cmd.ExecuteNonQuery();
-                        _logger.LogInfo($"UpdateReceiveIPDStatusToPreview: Updated ID={drugDispenseipdId} to 'P'");
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError($"Error updating IPD status to Preview for ID={drugDispenseipdId}", ex);
-            }
-        }
-
         #endregion
 
         // ════════════════════════════════════════════════════════════════════
